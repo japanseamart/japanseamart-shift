@@ -23,6 +23,10 @@ export default function EmployeeManagement({ role, storeId, onLogout }: Employee
     hourly_wage: 1000,
   });
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const formRef = useRef<HTMLDivElement>(null);
+  const [saving, setSaving] = useState(false);
+  const [resettingPinId, setResettingPinId] = useState<number | null>(null);
+  const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   useEffect(() => {
     fetchEmployees();
@@ -58,11 +62,14 @@ export default function EmployeeManagement({ role, storeId, onLogout }: Employee
       return;
     }
 
+    setSaving(true);
     try {
-      const url = editingEmployee
-        ? `/api/employees/${editingEmployee.id}`
-        : '/api/employees';
-      
+      const url = getApiUrl(
+        editingEmployee
+          ? `/api/employees/${editingEmployee.id}`
+          : '/api/employees'
+      );
+
       const method = editingEmployee ? 'PUT' : 'POST';
 
       const res = await fetch(url, {
@@ -76,11 +83,21 @@ export default function EmployeeManagement({ role, storeId, onLogout }: Employee
       });
 
       if (res.ok) {
-        fetchEmployees();
+        await fetchEmployees();
         resetForm();
+        setMessage({
+          type: 'success',
+          text: editingEmployee ? '従業員情報を更新しました' : '従業員を追加しました',
+        });
+      } else {
+        const err = await res.json().catch(() => ({}));
+        setMessage({ type: 'error', text: err.error || `保存に失敗しました（HTTP ${res.status}）` });
       }
     } catch (error) {
       console.error('従業員保存エラー:', error);
+      setMessage({ type: 'error', text: '通信エラーで保存できませんでした' });
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -99,6 +116,46 @@ export default function EmployeeManagement({ role, storeId, onLogout }: Employee
       hourly_wage: employee.hourly_wage || 1000,
     });
     setIsCreating(true);
+    setMessage(null);
+    // フォームはページ上部にあるため、押しても画面が変わらず「無反応」に見えるのを防ぐ
+    requestAnimationFrame(() => {
+      formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  };
+
+  const handleResetPin = async (employee: Employee) => {
+    if (role !== 'admin') {
+      alert('暗証番号のリセットは本部のみ実行できます');
+      return;
+    }
+
+    if (!confirm(
+      `${employee.name} の暗証番号を初期値「0000」にリセットしますか？\n\n` +
+      `リセット後、本人は「0000」でログインし、新しい暗証番号を設定し直す必要があります。`
+    )) return;
+
+    setResettingPinId(employee.id);
+    try {
+      const res = await fetch(getApiUrl(`/api/employees/${employee.id}/reset-pin`), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ new_pin: '0000' }),
+      });
+
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        setMessage({ type: 'success', text: data.message || `${employee.name} の暗証番号をリセットしました` });
+        fetchEmployees();
+      } else {
+        setMessage({ type: 'error', text: data.error || `リセットに失敗しました（HTTP ${res.status}）` });
+      }
+    } catch (error) {
+      console.error('暗証番号リセットエラー:', error);
+      setMessage({ type: 'error', text: '通信エラーでリセットできませんでした' });
+    } finally {
+      setResettingPinId(null);
+    }
   };
 
   const handleDelete = async (employee: Employee) => {
@@ -288,11 +345,30 @@ export default function EmployeeManagement({ role, storeId, onLogout }: Employee
           </div>
         </div>
 
+        {/* 通知メッセージ */}
+        {message && (
+          <div className={`p-4 rounded-lg border-2 flex items-start justify-between gap-3 ${
+            message.type === 'success'
+              ? 'bg-green-50 border-green-300 text-green-800'
+              : 'bg-red-50 border-red-300 text-red-800'
+          }`}>
+            <p className="text-sm font-medium">
+              {message.type === 'success' ? '✅ ' : '⚠️ '}{message.text}
+            </p>
+            <button
+              onClick={() => setMessage(null)}
+              className="text-xs px-2 py-1 rounded hover:bg-black/5"
+            >
+              ✕
+            </button>
+          </div>
+        )}
+
         {/* 従業員フォーム */}
         {isCreating && (
-          <div className="card">
+          <div className="card" ref={formRef}>
             <h2 className="text-xl font-bold text-gray-800 mb-6">
-              {editingEmployee ? '従業員編集' : '新規従業員追加'}
+              {editingEmployee ? `従業員編集 - ${editingEmployee.name}` : '新規従業員追加'}
             </h2>
             
             <form onSubmit={handleSubmit} className="space-y-4">
@@ -363,8 +439,8 @@ export default function EmployeeManagement({ role, storeId, onLogout }: Employee
               </div>
 
               <div className="flex gap-4">
-                <button type="submit" className="btn-primary">
-                  {editingEmployee ? '更新' : '追加'}
+                <button type="submit" disabled={saving} className="btn-primary disabled:opacity-60 disabled:cursor-not-allowed">
+                  {saving ? '保存中…' : editingEmployee ? '更新' : '追加'}
                 </button>
                 <button type="button" onClick={resetForm} className="btn-secondary">
                   キャンセル
@@ -447,10 +523,26 @@ export default function EmployeeManagement({ role, storeId, onLogout }: Employee
                       <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium space-x-2">
                         <button
                           onClick={() => handleEdit(employee)}
-                          className="text-ocean-600 hover:text-ocean-900"
+                          className="text-ocean-600 hover:text-ocean-900 font-bold"
                         >
                           編集
                         </button>
+                        {role === 'admin' && (
+                          <button
+                            onClick={() => handleResetPin(employee)}
+                            disabled={resettingPinId === employee.id}
+                            className={`font-bold ${
+                              resettingPinId === employee.id
+                                ? 'text-gray-400 cursor-not-allowed'
+                                : employee.pin_is_default
+                                  ? 'text-gray-400'
+                                  : 'text-amber-600 hover:text-amber-800'
+                            }`}
+                            title={employee.pin_is_default ? '初期暗証番号(0000)のままです' : '暗証番号を初期値にリセット'}
+                          >
+                            {resettingPinId === employee.id ? '処理中…' : '🔑 PINリセット'}
+                          </button>
+                        )}
                         <button
                           onClick={() => handleDelete(employee)}
                           className="text-red-600 hover:text-red-900"
@@ -504,19 +596,40 @@ export default function EmployeeManagement({ role, storeId, onLogout }: Employee
                       </div>
                     </div>
                   </div>
-                  <div className="flex gap-2 pt-3 border-t border-gray-200">
-                    <button
-                      onClick={() => handleEdit(employee)}
-                      className="flex-1 h-10 bg-ocean-50 text-ocean-700 rounded-lg hover:bg-ocean-100 transition-colors font-medium text-sm"
-                    >
-                      ✏️ 編集
-                    </button>
-                    <button
-                      onClick={() => handleDelete(employee)}
-                      className="flex-1 h-10 bg-red-50 text-red-700 rounded-lg hover:bg-red-100 transition-colors font-medium text-sm"
-                    >
-                      🗑️ 削除
-                    </button>
+                  <div className="flex flex-col gap-2 pt-3 border-t border-gray-200">
+                    <div className="flex gap-2">
+                      <button
+                        onClick={() => handleEdit(employee)}
+                        className="flex-1 h-10 bg-ocean-50 text-ocean-700 rounded-lg hover:bg-ocean-100 transition-colors font-medium text-sm"
+                      >
+                        ✏️ 編集
+                      </button>
+                      <button
+                        onClick={() => handleDelete(employee)}
+                        className="flex-1 h-10 bg-red-50 text-red-700 rounded-lg hover:bg-red-100 transition-colors font-medium text-sm"
+                      >
+                        🗑️ 削除
+                      </button>
+                    </div>
+                    {role === 'admin' && (
+                      <button
+                        onClick={() => handleResetPin(employee)}
+                        disabled={resettingPinId === employee.id}
+                        className={`w-full h-10 rounded-lg transition-colors font-medium text-sm ${
+                          resettingPinId === employee.id
+                            ? 'bg-gray-100 text-gray-400 cursor-not-allowed'
+                            : employee.pin_is_default
+                              ? 'bg-gray-100 text-gray-400'
+                              : 'bg-amber-50 text-amber-700 hover:bg-amber-100'
+                        }`}
+                      >
+                        {resettingPinId === employee.id
+                          ? '処理中…'
+                          : employee.pin_is_default
+                            ? '🔑 暗証番号は初期値(0000)です'
+                            : '🔑 暗証番号をリセット'}
+                      </button>
+                    )}
                   </div>
                 </div>
               );

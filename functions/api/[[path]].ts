@@ -362,16 +362,24 @@ app.delete('/stores/:id', async (c) => {
 // ==================== 従業員API ====================
 
 // 従業員一覧取得
+// ※ pinそのものは返さない（初期値かどうかだけpin_is_defaultで公開）
+const EMPLOYEE_SELECT = `
+  SELECT
+    id, name, store_id, employment_type, hourly_wage, created_at, updated_at,
+    CASE WHEN COALESCE(pin, '0000') = '0000' THEN 1 ELSE 0 END AS pin_is_default
+  FROM employees
+`
+
 app.get('/employees', async (c) => {
   const storeId = c.req.query('store_id')
   
   if (storeId) {
-    const { results } = await c.env.DB.prepare('SELECT * FROM employees WHERE store_id = ? ORDER BY name')
+    const { results } = await c.env.DB.prepare(`${EMPLOYEE_SELECT} WHERE store_id = ? ORDER BY name`)
       .bind(storeId).all()
     return c.json(results)
   }
   
-  const { results } = await c.env.DB.prepare('SELECT * FROM employees ORDER BY store_id, name').all()
+  const { results } = await c.env.DB.prepare(`${EMPLOYEE_SELECT} ORDER BY store_id, name`).all()
   return c.json(results)
 })
 
@@ -428,6 +436,41 @@ app.delete('/employees/:id', async (c) => {
   const id = c.req.param('id')
   await c.env.DB.prepare('DELETE FROM employees WHERE id = ?').bind(id).run()
   return c.json({ success: true })
+})
+
+// 暗証番号リセット（本部・店舗責任者用／現在のPIN不要）
+// 注意: 既存の PUT /employees/:id/pin より前に定義しないと ':id' 系の
+// ルートと衝突しないよう、パスを明確に分けている
+app.post('/employees/:id/reset-pin', async (c) => {
+  const id = c.req.param('id')
+  const body = await c.req.json().catch(() => ({}))
+  // リセット先のPIN（未指定なら初期値0000）
+  const newPin = body?.new_pin || '0000'
+
+  if (!/^\d{4}$/.test(String(newPin))) {
+    return c.json({ error: '暗証番号は4桁の数字で指定してください' }, 400)
+  }
+
+  const employee = await c.env.DB.prepare(
+    'SELECT id, name FROM employees WHERE id = ?'
+  ).bind(id).first() as { id: number; name: string } | null
+
+  if (!employee) {
+    return c.json({ error: '従業員が見つかりません' }, 404)
+  }
+
+  await c.env.DB.prepare(
+    'UPDATE employees SET pin = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?'
+  ).bind(newPin, id).run()
+
+  return c.json({
+    success: true,
+    employee_name: employee.name,
+    new_pin: newPin,
+    message: newPin === '0000'
+      ? `${employee.name} の暗証番号を初期値(0000)にリセットしました`
+      : `${employee.name} の暗証番号を変更しました`,
+  })
 })
 
 // ==================== シフトAPI ====================

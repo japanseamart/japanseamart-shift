@@ -38,6 +38,7 @@ export interface Employee {
   store_id: number;
   employment_type: EmploymentType;
   hourly_wage: number | null; // 正社員はnull
+  pin_is_default?: number; // 1=初期暗証番号(0000)のまま
   created_at: string;
   updated_at: string;
 }
